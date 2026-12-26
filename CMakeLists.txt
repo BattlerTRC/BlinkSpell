@@ -4,7 +4,7 @@ message("Using toolchain file ${CMAKE_TOOLCHAIN_FILE}.")
 # -------------------------------------------------- Setup project ----------------------------------------------------
 project(
   BlinkSpell
-  VERSION 1.0.0
+  VERSION 1.0.1
   LANGUAGES CXX
 )
 
