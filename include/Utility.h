@@ -234,6 +234,7 @@ class Utility {
         return RE::NiPoint3 { r[0], r[1], r[2] };
     }
 
+    // Each device reads only its own range of SKSE::InputMap codes: the state arrays have no other entries.
     static bool IsKeyPressed(std::uint32_t keyCode)
     {
         auto inputManager = RE::BSInputDeviceManager::GetSingleton();
@@ -241,7 +242,7 @@ class Utility {
             return false;
         }
         auto keyboard = inputManager->GetKeyboard();
-        if (keyboard) {
+        if (keyboard && keyCode < SKSE::InputMap::kMacro_NumKeyboardKeys) {
             auto keyState = keyboard->curState[keyCode];
             auto pressed  = (keyState & 0x80) != 0;
             if (pressed) {
@@ -250,7 +251,7 @@ class Utility {
         }
 
         auto mouse = inputManager->GetMouse();
-        if (mouse && keyCode > SKSE::InputMap::kMacro_MouseButtonOffset && keyCode < SKSE::InputMap::kGamepadButtonOffset_A) {
+        if (mouse && keyCode > SKSE::InputMap::kMacro_MouseButtonOffset && keyCode - SKSE::InputMap::kMacro_MouseButtonOffset < SKSE::InputMap::kMacro_NumMouseButtons) {
             auto mouseButtonState = mouse->dInputNextState.rgbButtons[keyCode - SKSE::InputMap::kMacro_MouseButtonOffset];
             if ((mouseButtonState & 0x80) != 0) {
                 return true;
@@ -258,7 +259,8 @@ class Utility {
         }
 
         auto gamepad = inputManager->GetGamepad();
-        if (gamepad && gamepad->IsPressed(SKSE::InputMap::GamepadKeycodeToMask(keyCode))) {
+        if (gamepad && keyCode >= SKSE::InputMap::kMacro_GamepadOffset && keyCode < SKSE::InputMap::kMaxMacros &&
+            gamepad->IsPressed(SKSE::InputMap::GamepadKeycodeToMask(keyCode))) {
             return true;
         }
 
