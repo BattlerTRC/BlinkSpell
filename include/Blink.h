@@ -60,8 +60,12 @@ class BlinkState {
     float currentMaxDistort             = 0.0f;
     int hotkeyState                     = 0;
 
-    std::vector<MarkerData> markers = {};
+    // The only marker: of the aim under way, or of the last one while it fades out.
+    // Empty when there is none, or when it could not be shown.
+    std::optional<MarkerData> marker;
 
+    void ShowMarker();
+    void HideMarker();
     bool CheckCosts(RE::Actor* player, bool notify, bool take);
     RE::NiPoint3 GetCollisionPointFromCamera(RE::NiNode* cameraNode, RE::Actor* caster, std::vector<RE::NiAVObject*> ignore);
     void UpdateAiming(float totalTime, RE::Actor* player);
@@ -71,7 +75,8 @@ class BlinkState {
     bool CheckCollidableObject(RE::NiAVObject* obj, RE::hkpCollidable* havokObj, std::vector<RE::NiAVObject*> ignore);
 };
 
-extern BlinkState g_BlinkState;
+// Never destroyed: its marker would touch engine nodes while the process is exiting.
+extern BlinkState& g_BlinkState;
 extern long lastUpdateTime;
 extern RayCast rayCast;
 }

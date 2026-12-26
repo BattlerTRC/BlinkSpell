@@ -1,23 +1,25 @@
 #include "Marker.h"
-#include "Settings.h"
 
 namespace Blink {
-MarkerData::MarkerData(std::string markerNif, float markerScale, float fadeInTime, float fadeOutTime)
+void MarkerNodeDeleter::operator()(RE::NiAVObject* node) const
 {
-    this->triedToLoadMarker = false;
-    this->object            = nullptr;
-    this->markerNif         = markerNif;
-    this->markerScale       = markerScale;
-    this->fadeInTime        = fadeInTime;
-    this->fadeOutTime       = fadeOutTime;
-    this->currentFade       = 0.0f;
-    this->wantFade          = 0.0f;
-    this->wantState         = 0;
-    this->didLoadMarker     = false;
+    // No parent: the game has already taken the node out of its scene, so there is nothing to detach.
+    if (node->parent) {
+        node->parent->DetachChild(node);
+    }
+    node->DecRefCount();
 }
-bool MarkerData::IsInWorld()
+
+RE::NiNode* MarkerData::PlayerScene()
 {
-    return object && object->parent;
+    auto player = RE::PlayerCharacter::GetSingleton();
+    auto node   = player ? player->Get3D() : nullptr;
+    return node ? node->parent : nullptr;
+}
+
+bool MarkerData::IsIn(const RE::NiNode* scene) const
+{
+    return scene && object->parent == scene;
 }
 
 void MarkerData::UpdateFade(float diff)
@@ -54,10 +56,6 @@ void MarkerData::UpdateFade(float diff)
 
 void MarkerData::SetCurrentFade(float now)
 {
-    if (!object) {
-        return;
-    }
-
     auto m = object->AsFadeNode();
     if (m) {
         m->GetRuntimeData().currentFade = now;
@@ -65,71 +63,44 @@ void MarkerData::SetCurrentFade(float now)
     }
 }
 
-void MarkerData::Free()
+std::optional<MarkerData> MarkerData::Create(const std::string& markerNif, float markerScale, float fadeInTime, float fadeOutTime)
 {
-    if (object) {
-        RemoveFromWorld();
-        object->DecRefCount();
-        object = nullptr;
+    auto scene = PlayerScene();
+    if (!scene) {
+        return std::nullopt;
     }
-}
 
-bool MarkerData::LoadFromModel()
-{
     RE::NiPointer<RE::NiNode> loadedModel;
     constexpr RE::BSModelDB::DBTraits::ArgsType args {};
 
-    if (const auto error = RE::BSModelDB::Demand(markerNif.c_str(), loadedModel, args); error == RE::BSResource::ErrorCode::kNone) {
-        RE::NiAVObject* loadedModelAsNiObject = loadedModel.get();
-
-        if (loadedModel) {
-            object = loadedModelAsNiObject ? loadedModelAsNiObject : loadedModel->Clone();
-            object->IncRefCount();
-            object->local.scale = markerScale;
-            fadeInTime          = Settings::markerFadeInTime;
-            fadeOutTime         = Settings::markerFadeOutTime;
-            return true;
-        }
-    } else {
+    if (const auto error = RE::BSModelDB::Demand(markerNif.c_str(), loadedModel, args); error != RE::BSResource::ErrorCode::kNone) {
         logger::warn("Failed to load marker model: {} [{}]", markerNif, static_cast<int>(error));
+        return std::nullopt;
     }
-    return false;
-}
-
-void MarkerData::AddToWorld()
-{
-    if (!object) {
-        return;
+    if (!loadedModel) {
+        return std::nullopt;
     }
 
-    auto player = RE::PlayerCharacter::GetSingleton();
-    if (!player) {
-        return;
+    // The loaded node is cached and shared with the game: the marker moves, scales and fades its own copy.
+    auto clone = loadedModel->Clone();
+    if (!clone) {
+        logger::warn("Failed to clone marker model: {}", markerNif);
+        return std::nullopt;
     }
-    auto node = player->Get3D();
-    if (!node || !node->parent) {
-        return;
-    }
+    clone->IncRefCount();
 
-    currentFade = 0.0f;
-    wantFade    = 1.0f;
-    SetCurrentFade(currentFade);
-    node->parent->AttachChild(object);
-}
-
-void MarkerData::RemoveFromWorld()
-{
-    if (object) {
-        object->parent->DetachChild(object);
-    }
+    MarkerData marker;
+    marker.object.reset(clone);
+    marker.fadeInTime  = fadeInTime;
+    marker.fadeOutTime = fadeOutTime;
+    clone->local.scale = markerScale;
+    marker.SetCurrentFade(marker.currentFade);
+    scene->AttachChild(clone);
+    return marker;
 }
 
 void MarkerData::UpdateObject(float totalTime)
 {
-    if (!object) {
-        return;
-    }
-
     RE::NiUpdateData updateData;
     updateData.time  = totalTime;
     updateData.flags = totalTime > 0.0f ? RE::NiUpdateData::Flag::kDirty : RE::NiUpdateData::Flag::kNone;
@@ -137,41 +108,23 @@ void MarkerData::UpdateObject(float totalTime)
     object->Update(updateData);
 }
 
-bool MarkerData::Update(float diff, float totalTime)
+bool MarkerData::Update(float diff, float totalTime, const RE::NiNode* scene)
 {
-    if (wantState > 0 && !triedToLoadMarker) {
-        triedToLoadMarker = true;
-        didLoadMarker     = LoadFromModel();
-    }
-
-    if (!didLoadMarker) {
-        return true;
-    }
-
-    if (wantState > 0 && object) {
-        wantState   = 0;
-        currentFade = 0.0f;
-        wantFade    = 1.0f;
-        SetCurrentFade(0.0f);
-        AddToWorld();
-    } else if (wantState < 0) {
-        wantFade = 0.0f;
-    }
-
-    if (object != nullptr) {
-        UpdateFade(diff);
-        SetCurrentFade(currentFade);
-    }
-
-    if (object && IsInWorld() && wantState < 0 && currentFade > 0.0f) {
-        UpdateObject(totalTime);
-    }
-
-    if (wantState < 0 && currentFade <= 0.0f) {
-        Free();
+    if (!IsIn(scene)) {
         return false;
     }
 
-    return true;
+    if (fadingOut) {
+        wantFade = 0.0f;
+    }
+
+    UpdateFade(diff);
+    SetCurrentFade(currentFade);
+
+    if (fadingOut && currentFade > 0.0f) {
+        UpdateObject(totalTime);
+    }
+
+    return !fadingOut || currentFade > 0.0f;
 }
 }

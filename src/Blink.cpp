@@ -5,7 +5,7 @@
 
 namespace Blink {
 
-BlinkState g_BlinkState;
+BlinkState& g_BlinkState = *new BlinkState;
 long lastUpdateTime = 0;
 RayCast rayCast;
 
@@ -20,11 +20,9 @@ void BlinkState::Reset()
     state                 = InternalStates::None;
     hotkeyState           = 0;
 
-    if (markers.size()) {
-        for (auto& m : markers) {
-            m.wantState = -1;
-        }
-    }
+    // The aim is over, so nothing would hide its marker later. It goes at once, without a fade:
+    // the scene that holds it can be destroyed before the next unpaused update.
+    marker.reset();
 
     if (!timedValues.empty()) {
         for (int i = 0; i < static_cast<int>(TimedValueTypes::Max); i++) {
@@ -168,14 +166,13 @@ void BlinkState::Update(float diff, float totalTime)
     if (Settings::autoLearnSpell && spell && !playerPointer->HasSpell(spell)) {
         playerPointer->AddSpell(spell);
     }
-    for (int i = (int)markers.size() - 1; i >= 0; i--) {
-        if (&markers[i] == nullptr) {
-            markers.erase(markers.begin() + i);
-            continue;
-        }
-
-        if (!markers[i].Update(diff, totalTime)) {
-            markers.erase(markers.begin() + i);
+    if (marker) {
+        const auto scene = MarkerData::PlayerScene();
+        if (state == InternalStates::Aiming && !marker->IsIn(scene)) {
+            // Still aiming, but the marker is not in the player's current scene: replace it with a new one there.
+            ShowMarker();
+        } else if (!marker->Update(diff, totalTime, scene)) {
+            marker.reset();
         }
     }
     auto castState = Utility::GetCurrentCastingState(playerPointer, spell, hotkeyState);
@@ -194,29 +191,18 @@ void BlinkState::Update(float diff, float totalTime)
 
             state = InternalStates::Aiming;
 
-            MarkerData m = MarkerData(
-                Settings::markerNif,
-                Settings::markerScale,
-                Settings::markerFadeInTime,
-                Settings::markerFadeOutTime);
-
-            m.wantState = 1;
-            markers.push_back(std::move(m));
+            ShowMarker();
             UpdateAiming(totalTime, playerPointer);
         };
     } break;
     case InternalStates::Aiming: {
         if (castState != RE::MagicCaster::State::kReady && castState != RE::MagicCaster::State::kUnk04) {
             state = InternalStates::None;
-            for (auto& m : markers) {
-                m.wantState = -1;
-            }
+            HideMarker();
         } else {
             if (!CheckCosts(playerPointer, true, false)) {
                 state = InternalStates::None;
-                for (auto& m : markers) {
-                    m.wantState = -1;
-                }
+                HideMarker();
                 if (spell) {
                     Utility::InterruptCast(playerPointer, spell);
                 }
@@ -229,9 +215,7 @@ void BlinkState::Update(float diff, float totalTime)
         }
     } break;
     case InternalStates::Fire: {
-        for (auto& m : markers) {
-            m.wantState = -1;
-        }
+        HideMarker();
         if (!CheckCosts(playerPointer, true, true)) {
             state = InternalStates::None;
             if (hotkeyState != 0) {
@@ -317,16 +301,24 @@ RE::NiPoint3 BlinkState::GetCollisionPointFromCamera(RE::NiNode* cameraNode, RE:
     return best.pos;
 }
 
+// Shows a marker in the player's scene. The previous one is taken out of its scene first:
+// it is still fading out when aims follow each other quickly, or was left in the scene the player quit.
+void BlinkState::ShowMarker()
+{
+    marker.reset();
+    marker = MarkerData::Create(Settings::markerNif, Settings::markerScale, Settings::markerFadeInTime, Settings::markerFadeOutTime);
+}
+
+void BlinkState::HideMarker()
+{
+    if (marker) {
+        marker->fadingOut = true;
+    }
+}
+
+// Finds where the aim would take the player, marker or not: firing uses that point.
 void BlinkState::UpdateAiming(float totalTime, RE::Actor* player)
 {
-    MarkerData* currentMarker;
-    if (markers.size()) {
-        currentMarker = &markers[markers.size() - 1];
-    }
-    if (!currentMarker || !currentMarker->object || currentMarker->wantState != 0) {
-        return;
-    }
-
     auto camera     = RE::PlayerCamera::GetSingleton();
     auto cameraNode = camera->cameraRoot.get();
 
@@ -472,9 +464,10 @@ void BlinkState::UpdateAiming(float totalTime, RE::Actor* player)
             targetMarkerPoint->z = sourceMovePoint->z + Settings::playerRadius;
         }
     }
-    currentMarker->object->local.translate = *targetMarkerPoint;
-
-    currentMarker->UpdateObject(totalTime);
+    if (marker) {
+        marker->object->local.translate = *targetMarkerPoint;
+        marker->UpdateObject(totalTime);
+    }
 }
 
 bool BlinkState::CalculatePositionFromCollision(RE::NiPoint3 colPos, RE::NiPoint3 colNormal, RE::NiPoint3& teleportPos, RE::NiPoint3& markerPos, std::vector<RE::NiAVObject*> ignore, RE::Actor* caster, bool allowWallClimb)

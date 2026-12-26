@@ -6,6 +6,10 @@
 
 void Listener(SKSE::MessagingInterface::Message* message) noexcept
 {
+    // A load can replace the scene that holds the marker: remove the marker while that scene still exists.
+    if (message->type == SKSE::MessagingInterface::kPreLoadGame) {
+        Blink::g_BlinkState.Reset();
+    }
     if (message->type == SKSE::MessagingInterface::kDataLoaded) {
         Settings::LoadSettings();
         Blink::rayCast = Blink::RayCast();
